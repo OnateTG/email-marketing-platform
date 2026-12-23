@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-doven_marketing}
+      POSTGRES_USER: ${POSTGRES_USER:-doven}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-doven}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-doven_marketing}
+      REDIS_URL: redis://redis:6379/0
+      APP_ENV: production
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+
+  worker:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-doven}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-doven_marketing}
+      REDIS_URL: redis://redis:6379/0
+      APP_ENV: production
+    # --worker-ttl 60 makes an idle worker heartbeat at least every 45s (RQ default is 405s),
+    # so the 120s liveness threshold below and in /api/v1/health/workers is meaningful.
+    command: ["rq", "worker", "campaigns", "--url", "redis://redis:6379/0", "--with-scheduler", "--worker-ttl", "60"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,datetime as d;from redis import Redis;from rq import Worker;n=d.datetime.now(d.timezone.utc);ws=Worker.all(connection=Redis.from_url(os.environ['REDIS_URL']));sys.exit(0 if any(w.last_heartbeat and (n-(w.last_heartbeat if w.last_heartbeat.tzinfo else w.last_heartbeat.replace(tzinfo=d.timezone.utc))).total_seconds()<=120 for w in ws) else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      api: {condition: service_healthy}
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:

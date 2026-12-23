@@ -1,0 +1,84 @@
+# Render Blueprint for Doven Marketing.  Dashboard -> New -> Blueprint -> pick this repo.
+#
+# Layout (one public URL; the API is never exposed directly):
+#   doven-web     public web service: nginx serves the React app and proxies /api/ over Render's private network
+#   doven-api     private service: FastAPI (runs `alembic upgrade head` on every deploy)
+#   doven-worker  background worker: RQ worker + scheduler that actually sends email
+#   doven-db      managed PostgreSQL        doven-redis  managed Key Value (Redis) used as the job queue
+#
+# Everything stays in ONE region so the private network can reach it. Plan names below are the smallest
+# paid tiers as I understand them; adjust to what your Render account offers. Free instances sleep when idle,
+# which would stop scheduled sending, so the API and worker need an always-on paid plan.
+databases:
+  - name: doven-db
+    plan: basic-256mb
+    postgresMajorVersion: "16"
+
+services:
+  - type: keyvalue
+    name: doven-redis
+    plan: starter
+    ipAllowList: []                # internal connections only
+    maxmemoryPolicy: noeviction    # never evict queued jobs when memory fills
+
+  - type: pserv
+    name: doven-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: starter
+    envVars:
+      - {key: APP_ENV, value: production}
+      - {key: SESSION_COOKIE_SECURE, value: "true"}
+      - {key: ENABLE_DOCS, value: "false"}
+      - {key: PORT, value: "10000"}
+      - {key: DATABASE_URL, fromDatabase: {name: doven-db, property: connectionString}}
+      - {key: REDIS_URL, fromService: {type: keyvalue, name: doven-redis, property: connectionString}}
+      - {key: APP_SECRET_KEY, sync: false}              # must be IDENTICAL on api and worker
+      - {key: CREDENTIAL_ENCRYPTION_KEY, sync: false}   # Fernet key, identical on api and worker
+      - {key: ADMIN_PASSWORD_HASH, sync: false}         # paste raw, WITHOUT quotes (quotes are for .env files only)
+      - {key: APP_PUBLIC_URL, sync: false}              # https://your-domain  (the doven-web URL, not the API)
+      - {key: FRONTEND_ORIGIN, sync: false}             # same value as APP_PUBLIC_URL
+      - {key: TRUSTED_HOSTS, sync: false}               # your-domain (and doven-web's onrender.com host)
+      - {key: INTEGRATION_EVENT_TOKEN, sync: false}
+      - {key: PROVIDER_WEBHOOK_TOKEN, sync: false}
+      - {key: GOOGLE_CLIENT_ID, sync: false}
+      - {key: GOOGLE_CLIENT_SECRET, sync: false}
+      - {key: GOOGLE_REDIRECT_URI, sync: false}         # https://your-domain/api/v1/accounts/gmail/callback
+
+  - type: worker
+    name: doven-worker
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: starter
+    dockerCommand: sh -c 'rq worker campaigns --url "$REDIS_URL" --with-scheduler --worker-ttl 60'
+    envVars:
+      - {key: APP_ENV, value: production}
+      - {key: SESSION_COOKIE_SECURE, value: "true"}
+      - {key: ENABLE_DOCS, value: "false"}
+      - {key: PORT, value: "10000"}
+      - {key: DATABASE_URL, fromDatabase: {name: doven-db, property: connectionString}}
+      - {key: REDIS_URL, fromService: {type: keyvalue, name: doven-redis, property: connectionString}}
+      - {key: APP_SECRET_KEY, sync: false}              # must be IDENTICAL on api and worker
+      - {key: CREDENTIAL_ENCRYPTION_KEY, sync: false}   # Fernet key, identical on api and worker
+      - {key: ADMIN_PASSWORD_HASH, sync: false}         # paste raw, WITHOUT quotes (quotes are for .env files only)
+      - {key: APP_PUBLIC_URL, sync: false}              # https://your-domain  (the doven-web URL, not the API)
+      - {key: FRONTEND_ORIGIN, sync: false}             # same value as APP_PUBLIC_URL
+      - {key: TRUSTED_HOSTS, sync: false}               # your-domain (and doven-web's onrender.com host)
+      - {key: INTEGRATION_EVENT_TOKEN, sync: false}
+      - {key: PROVIDER_WEBHOOK_TOKEN, sync: false}
+      - {key: GOOGLE_CLIENT_ID, sync: false}
+      - {key: GOOGLE_CLIENT_SECRET, sync: false}
+      - {key: GOOGLE_REDIRECT_URI, sync: false}         # https://your-domain/api/v1/accounts/gmail/callback
+
+  - type: web
+    name: doven-web
+    runtime: docker
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: ./frontend
+    plan: starter
+    healthCheckPath: /
+    envVars:
+      - key: API_HOSTPORT
+        fromService: {type: pserv, name: doven-api, property: hostport}

@@ -1,0 +1,22 @@
+# All-in-one image for free hosting (one web service): React app + API + background worker.
+FROM node:22-alpine AS web
+WORKDIR /app
+COPY frontend/package.json ./
+RUN npm install --no-audit --no-fund
+COPY frontend/ ./
+ENV VITE_API_BASE_URL=/api/v1
+RUN npm run build
+
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY backend/pyproject.toml ./
+COPY backend/app ./app
+COPY backend/migrations ./migrations
+COPY backend/alembic.ini ./alembic.ini
+RUN pip install --no-cache-dir .
+COPY --from=web /app/dist ./static
+COPY free/start.sh ./start.sh
+ENV STATIC_DIR=/app/static PORT=10000
+EXPOSE 10000
+CMD ["sh", "start.sh"]
