@@ -63,7 +63,14 @@ app = FastAPI(
 
 hosts = [host.strip() for host in settings.trusted_hosts.split(",") if host.strip()]
 if production and hosts:
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+    class _HostCheckExceptHealth(TrustedHostMiddleware):
+        """Platform health checkers (Render, Docker) call the container by its internal IP, so the Host header
+        is not our domain. The liveness endpoint exposes nothing, so it alone skips the host check."""
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http" and scope.get("path") == "/api/v1/health":
+                return await self.app(scope, receive, send)
+            return await super().__call__(scope, receive, send)
+    app.add_middleware(_HostCheckExceptHealth, allowed_hosts=hosts)
 
 app.add_middleware(
     CORSMiddleware,
