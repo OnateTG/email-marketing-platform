@@ -1,0 +1,40 @@
+server {
+    listen ${PORT};
+    server_name _;
+    client_max_body_size 12m;
+
+    # The API address comes from the environment (docker compose: api:8000; Render: the private
+    # service host:port). Resolving at request time means a restarted API is found again without
+    # restarting nginx. NGINX_LOCAL_RESOLVERS is filled in by the nginx image from /etc/resolv.conf.
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+    set $api_upstream http://${API_HOSTPORT};
+
+    # Login throttling is done by the API itself (Redis-backed, 5 failures / 15 min per client).
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
+
+    location /api/ {
+        proxy_pass $api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_read_timeout 120s;
+    }
+
+    location = / {
+        try_files /home.html /index.html;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
