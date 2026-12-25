@@ -63,7 +63,17 @@ export default function App() {
   async function login(e:FormEvent){e.preventDefault();setLoginError('');try{const r=await fetch(API+'/auth/login',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:loginPassword})});if(!r.ok)throw new Error('Incorrect password');setAuthenticated(true);setLoginPassword('');await refresh();await loadDashboard();await checkHealth();await checkWorkers()}catch(e){setLoginError(e instanceof Error?e.message:'Login failed')}}
   async function logout(){await api('/auth/logout',{method:'POST'}).catch(()=>{});setAuthenticated(false);setAccounts([]);setPools([])}
   useEffect(()=>{fetch(API+'/auth/me',{credentials:'include'}).then(r=>{if(r.ok){setAuthenticated(true);refresh();loadDashboard();checkHealth();checkWorkers()}}).finally(()=>setAuthChecking(false));const timer=window.setInterval(()=>{if(authenticated){checkHealth();checkWorkers();loadDashboard()}},30000);const params=new URLSearchParams(location.search);if(params.get('connected')==='gmail'){setNotice('Gmail account connected successfully');history.replaceState({},'',location.pathname)}return()=>window.clearInterval(timer)},[authenticated])
-  async function connectGmail(){window.location.href=API+'/accounts/gmail/connect'}
+  async function connectGmail(){
+    // Google sign-in opens in a small popup so the dashboard keeps its place; falls back to a full-page redirect if popups are blocked.
+    const w=Math.min(520,window.screen.width-40),h=Math.min(700,window.screen.height-80)
+    const popup=window.open(API+'/accounts/gmail/connect','doven-gmail',`width=${w},height=${h},left=${Math.round((window.screen.width-w)/2)},top=${Math.round((window.screen.height-h)/2)},popup=yes`)
+    if(!popup){window.location.href=API+'/accounts/gmail/connect'}
+  }
+  useEffect(()=>{
+    let channel:BroadcastChannel|null=null
+    try{channel=new BroadcastChannel('doven-gmail');channel.onmessage=()=>{setNotice('Gmail account connected successfully');refresh()}}catch{}
+    return()=>{channel?.close()}
+  },[])
   async function saveSmtp(){
     setBusy(true);setError('');setNotice('')
     try{
